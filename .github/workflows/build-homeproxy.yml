@@ -1,0 +1,127 @@
+name: Build TYFZA1 firmware (HomeProxy)
+
+# Manual-only build: stock firmware + HomeProxy (sing-box single core).
+# Outputs are uploaded as a workflow artifact; publishing to a Release is
+# a separate manual step so a failed/unverified build never replaces a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-homeproxy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential busybox clang-18 llvm-18 lld-18 flex bison gawk \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip \
+            zlib1g-dev file wget curl device-tree-compiler u-boot-tools swig \
+            libelf-dev python3-pyelftools python3-dev libfuse-dev pkgconf
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - name: Verify LAN initialization and port counters
+        run: |
+          python3 scripts/test_lan_probe_isolation.py
+          python3 scripts/test_lan_async.py
+          python3 scripts/test_qspi_poll.py
+          python3 scripts/test_lan_pm_mapping.py
+          python3 scripts/test_lan_link_mode.py
+      - name: Verify storage migration
+        run: |
+          python3 scripts/test_ubi_storage.py
+          python3 scripts/test_storage_boards.py
+      - name: Obtain locked OpenWrt source
+        run: sh port/scripts/prepare.sh sources/openwrt
+      - name: Verify sysupgrade board identities
+        run: python3 scripts/test_sysupgrade_board.py
+      - name: Prepare OMCI compiler
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup target add --toolchain 1.96.1 aarch64-unknown-linux-musl
+          echo "TYFZA1_CARGO=$(rustup which --toolchain 1.96.1 cargo)" >> "$GITHUB_ENV"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: sources/openwrt/dl
+          key: openwrt-downloads-${{ runner.os }}-${{ hashFiles('port/sources.lock.json', 'configs/feeds.conf') }}
+      - name: Obtain common runtime inputs and signing key
+        env:
+          FIT_SIGNING_KEY: ${{ secrets.TYFZA1_FIT_SIGNING_KEY }}
+        run: |
+          mkdir -p artifacts/runtime-inputs artifacts/signing
+          gh release download v0.1.0-alpha --repo LeoooChen/PonWRT-TYFZA1 \
+            --pattern tyfza1-runtime-inputs-v1.tar.gz --dir artifacts
+          tar -xzf artifacts/tyfza1-runtime-inputs-v1.tar.gz -C artifacts/runtime-inputs
+          umask 077
+          if [ -n "$FIT_SIGNING_KEY" ]; then
+            printf '%s\n' "$FIT_SIGNING_KEY" > artifacts/signing/dev.key
+          else
+            curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
+              https://raw.githubusercontent.com/jameywine/GPL-for-GP3000/5090fbcb6ba743dd7b1314811ef557bad0460147/bootloader/Verified_Boot/verifed_key_06-04-2020/dev.key \
+              --output artifacts/signing/dev.key
+            echo 'bea80932793531fe263f62bf4de3ee95754ea7b9766eda23a418c22f06ce127f  artifacts/signing/dev.key' | sha256sum -c -
+          fi
+          openssl req -new -x509 -key artifacts/signing/dev.key \
+            -out artifacts/signing/dev.crt -subj /CN=TYFZA1-FIT -days 3650
+      - name: Build OpenWrt and native PE
+        shell: bash
+        env:
+          TYFZA1_RUNTIME_INPUTS: ${{ github.workspace }}/artifacts/runtime-inputs
+          TYFZA1_SIGNING_KEYS: ${{ github.workspace }}/artifacts/signing
+          TYFZA1_CONFIG: ${{ github.workspace }}/configs/tyfza1-homeproxy.config
+          TYFZA1_FEEDS_CONF: ${{ github.workspace }}/configs/feeds-homeproxy.conf
+          TYFZA1_EXTRA_FEEDS: homeproxy
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          sh port/scripts/build.sh sources/openwrt "$(nproc)" 2>&1 | tee artifacts/build.log
+      - name: Verify built board variants
+        run: |
+          kernel=$(python3 port/tools/project_paths.py --kernel-directory sources/openwrt)
+          python3 scripts/test_board_variants.py --kernel "$kernel"
+          python3 scripts/test_fe_flow_parser.py --kernel "$kernel"
+          python3 scripts/test_nand_batch.py --kernel "$kernel"
+      - name: Verify LuCI scan and package regressions
+        run: |
+          python3 scripts/test_luci_feedback.py
+          python3 scripts/test_rpcd_async_scan.py
+          python3 scripts/test_package_manager_output.py
+          python3 scripts/test_package_timeout.py
+          sh scripts/build_wifi_forward_hash_test.sh artifacts/wifi-forward-hash-test
+      - name: Package firmware and installer
+        run: |
+          sh scripts/package_release.sh sources/openwrt artifacts/release
+          git archive --format=tar.gz --prefix=PonWRT-TYFZA1/ HEAD \
+            > artifacts/release/PonWRT-TYFZA1-source.tar.gz
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: firmware-homeproxy-and-log
+          path: |
+            artifacts/release/
+            artifacts/build.log
+          retention-days: 14
+      - name: Publish HomeProxy release
+        run: |
+          RELEASE_TAG=v0.9.1-homeproxy
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$(git rev-parse HEAD)" \
+              --title "TYFZA1 HomeProxy 固件 (sing-box)" \
+              --notes "天翼 TYFZA1 / RTL9617CVW 固件，基于官方 OpenWrt 源码，新增 HomeProxy 透明代理（sing-box 单内核，支持 VLESS/VMess/Trojan/Reality/Hysteria2 等），替代体积更大的 PassWall/Xray 方案。刷机请选 sysupgrade.bin；首次 telnet 安装见 tyfza1-telnet-install.tar.gz。"
+          fi
+          gh release upload "$RELEASE_TAG" artifacts/release/sysupgrade.bin \
+            artifacts/release/tyfza1-telnet-install.tar.gz artifacts/release/tyfza1-apk.tar.gz artifacts/release/SHA256SUMS \
+            artifacts/release/COPYING artifacts/release/PonWRT-TYFZA1-source.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --clobber

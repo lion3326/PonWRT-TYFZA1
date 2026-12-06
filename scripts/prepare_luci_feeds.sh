@@ -5,7 +5,10 @@ P=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 TREE=${1:-$P/sources/openwrt}
 TREE=$(realpath "$TREE")
 PACKAGES=$(sed -n 's/^CONFIG_PACKAGE_\([^=]*\)=[ym]$/\1/p' "$TREE/.config")
-cp "$P/configs/feeds.conf" "$TREE/feeds.conf"
+# Optional overlay build hooks. Both are unset for the stock build, so the
+# default behaviour (and its tests) is byte-for-byte unchanged.
+FEEDS_CONF=${TYFZA1_FEEDS_CONF:-$P/configs/feeds.conf}
+cp "$FEEDS_CONF" "$TREE/feeds.conf"
 cd "$TREE"
 if [ -n "${TYFZA1_PROXY:-}" ]; then
     export http_proxy=$TYFZA1_PROXY https_proxy=$TYFZA1_PROXY
@@ -32,6 +35,11 @@ if [ -e "$TREE/package/luci-theme-argon" ] && [ ! -L "$TREE/package/luci-theme-a
 fi
 ln -sfn "$ARGON" "$TREE/package/luci-theme-argon"
 ./scripts/feeds update packages luci
+# Extra feeds (space-separated names declared in the overridden feeds.conf).
+if [ -n "${TYFZA1_EXTRA_FEEDS:-}" ]; then
+    # shellcheck disable=SC2086
+    ./scripts/feeds update $TYFZA1_EXTRA_FEEDS
+fi
 cp "$P/port/host-patches/190-ttyd-foreign-uv-loop.patch" feeds/packages/utils/ttyd/patches/
 ttyd_defaults="$P/port/host-patches/191-ttyd-package-defaults.patch"
 git -C feeds/packages apply --reverse --check "$ttyd_defaults" 2>/dev/null || git -C feeds/packages apply "$ttyd_defaults"
