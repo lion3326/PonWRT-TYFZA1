@@ -40,6 +40,33 @@ if [ -n "${TYFZA1_EXTRA_FEEDS:-}" ]; then
     # shellcheck disable=SC2086
     ./scripts/feeds update $TYFZA1_EXTRA_FEEDS
 fi
+# HomeProxy is a single-package repository: its Makefile lives at the repo
+# root, so `scripts/feeds` cannot build an index for it (the scan reports
+# "target pattern contains ..." and the feed is ignored). Mount it as a local
+# package via symlink instead, exactly like the Argon theme above. Disabled by
+# default so stock builds and their tests stay byte-for-byte unchanged.
+if [ -n "${TYFZA1_HOMEPROXY:-}" ]; then
+    HP_URL=${TYFZA1_HOMEPROXY_URL:-https://github.com/immortalwrt/homeproxy.git}
+    HP_COMMIT=${TYFZA1_HOMEPROXY_COMMIT:-fadaa676104f59ff6ace480a780a258d846d0aec}
+    HP="$TREE/feeds/homeproxy"
+    mkdir -p "$TREE/feeds" "$TREE/package"
+    if [ ! -d "$HP/.git" ]; then
+        git init "$HP"
+    fi
+    if ! git -C "$HP" diff --quiet || ! git -C "$HP" diff --cached --quiet; then
+        echo "homeproxy checkout has local changes; refusing to replace them" >&2
+        exit 1
+    fi
+    if [ "$(git -C "$HP" rev-parse --verify HEAD 2>/dev/null || true)" != "$HP_COMMIT" ]; then
+        git -C "$HP" fetch --depth=1 "$HP_URL" "$HP_COMMIT"
+        git -C "$HP" checkout --detach "$HP_COMMIT"
+    fi
+    if [ -e "$TREE/package/luci-app-homeproxy" ] && [ ! -L "$TREE/package/luci-app-homeproxy" ]; then
+        echo "package/luci-app-homeproxy already exists and is not a managed symlink" >&2
+        exit 1
+    fi
+    ln -sfn "$HP" "$TREE/package/luci-app-homeproxy"
+fi
 cp "$P/port/host-patches/190-ttyd-foreign-uv-loop.patch" feeds/packages/utils/ttyd/patches/
 ttyd_defaults="$P/port/host-patches/191-ttyd-package-defaults.patch"
 git -C feeds/packages apply --reverse --check "$ttyd_defaults" 2>/dev/null || git -C feeds/packages apply "$ttyd_defaults"

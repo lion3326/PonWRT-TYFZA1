@@ -82,7 +82,9 @@ jobs:
           TYFZA1_SIGNING_KEYS: ${{ github.workspace }}/artifacts/signing
           TYFZA1_CONFIG: ${{ github.workspace }}/configs/tyfza1-homeproxy.config
           TYFZA1_FEEDS_CONF: ${{ github.workspace }}/configs/feeds-homeproxy.conf
-          TYFZA1_EXTRA_FEEDS: homeproxy
+          # HomeProxy is a single-package repo; mount it as a local package
+          # instead of a feed so luci-app-homeproxy is actually installed.
+          TYFZA1_HOMEPROXY: "1"
         run: |
           export PATH="/usr/lib/llvm-18/bin:$PATH"
           sh port/scripts/build.sh sources/openwrt "$(nproc)" 2>&1 | tee artifacts/build.log
@@ -114,12 +116,12 @@ jobs:
           retention-days: 14
       - name: Publish HomeProxy release
         run: |
-          RELEASE_TAG=v0.9.1-homeproxy
+          RELEASE_TAG=v0.9.2-homeproxy
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
               --target "$(git rev-parse HEAD)" \
               --title "TYFZA1 HomeProxy 固件 (sing-box)" \
-              --notes "天翼 TYFZA1 / RTL9617CVW 固件，基于官方 OpenWrt 源码，新增 HomeProxy 透明代理（sing-box 单内核，支持 VLESS/VMess/Trojan/Reality/Hysteria2 等），替代体积更大的 PassWall/Xray 方案。刷机请选 sysupgrade.bin；首次 telnet 安装见 tyfza1-telnet-install.tar.gz。"
+              --notes "天翼 TYFZA1 / RTL9617CVW 固件，基于官方 OpenWrt 源码，新增 HomeProxy 透明代理（sing-box 单内核，支持 VLESS/VMess/Trojan/Reality/Hysteria2 等），替代体积更大的 PassWall/Xray 方案。v0.9.2 修复：上一版因单包仓库被当作 feed 扫描失败，只编入 sing-box 内核而缺少 HomeProxy 网页界面；本版改用本地包方式集成，LuCI 服务 HomeProxy 面板可用。刷机请选 sysupgrade.bin；首次 telnet 安装见 tyfza1-telnet-install.tar.gz。"
           fi
           gh release upload "$RELEASE_TAG" artifacts/release/sysupgrade.bin \
             artifacts/release/tyfza1-telnet-install.tar.gz artifacts/release/tyfza1-apk.tar.gz artifacts/release/SHA256SUMS \
